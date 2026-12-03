@@ -18,7 +18,7 @@ Reusable GitHub Actions workflows for Project Helix services:
 | `account-id` | `''` | Target AWS account ID for test-deploy and deploy (empty = prod account 118435662149; release always uses prod) |
 | `region` | `''` | Target AWS region for test-deploy and deploy (empty = us-east-1; release always uses us-east-1) |
 | `lambda-role` | required | Lambda execution role name, exported as `HLX_LAMBDA_ROLE` |
-| `node-version` | `24.x` | Node.js version to use for setup-node |
+| `node-version` | `26.x` | Node.js version to use for setup-node |
 | `lint` | `true` | Run `npm run lint` in the test job (ci mode) |
 | `codecov` | `true` | Upload coverage via codecov in the test job (ci mode) |
 | `release-dry-run` | `true` | Run semantic-release-dry in the test-deploy job |

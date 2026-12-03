@@ -33,7 +33,7 @@ on:
         default: ubuntu-latest
       node-version:
         type: string
-        default: '24'
+        default: '26'
       setup:
         description: Installs dependencies; runs in the head and in the base tree.
         type: string
