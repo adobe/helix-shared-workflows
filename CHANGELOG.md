@@ -1,3 +1,10 @@
+## [1.3.2](https://github.com/adobe/helix-shared-workflows/compare/v1.3.1...v1.3.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* upgrade node 24 > 26 ([#11](https://github.com/adobe/helix-shared-workflows/issues/11)) ([c16eaeb](https://github.com/adobe/helix-shared-workflows/commit/c16eaebce1411af36287477ee55f45dd93f83321))
+
 ## [1.3.1](https://github.com/adobe/helix-shared-workflows/compare/v1.3.0...v1.3.1) (2026-11-14)
 
 
