@@ -29,7 +29,7 @@ on:
         description: Lambda execution role name, exported as HLX_LAMBDA_ROLE
       node-version:
         type: string
-        default: '24.x'
+        default: '26.x'
         required: false
         description: Node.js version to use for setup-node
       lint:

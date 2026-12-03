@@ -98,7 +98,7 @@ The calling repository needs an `AWS_BEARER_TOKEN_BEDROCK` secret: a Bedrock API
 | `codex-model` | `global.openai.gpt-6.1-sol` | Also settable with the `AI_REVIEW_CODEX_MODEL` variable |
 | `aws-region` | `us-west-2` | Also settable with the `AI_REVIEW_AWS_REGION` variable |
 | `runs-on` | `ubuntu-latest` | Runner for every job |
-| `node-version` | `24` | |
+| `node-version` | `26` | |
 | `review-timeout-minutes` | `60` | |
 
 ## Pull requests from forks
