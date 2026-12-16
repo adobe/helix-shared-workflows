@@ -1,3 +1,10 @@
+# [1.4.0](https://github.com/adobe/helix-shared-workflows/compare/v1.3.2...v1.4.0) (2026-12-16)
+
+
+### Features
+
+* don't review a push again when every agent approved its diff ([287f9a3](https://github.com/adobe/helix-shared-workflows/commit/287f9a36d594c3a71aa9c024b6fa73b13651d11f))
+
 ## [1.3.2](https://github.com/adobe/helix-shared-workflows/compare/v1.3.1...v1.3.2) (2026-12-03)
 
 
