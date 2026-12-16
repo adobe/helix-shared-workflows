@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # review: the check a branch protection can require. Passes on merge_group (reviewed on
-# the pull request), when there is no review, and for forks (no secrets); otherwise it
-# passes only if every agent in AGENTS left findings with verdict "approved".
+# the pull request), when an approved review saw the same diff (APPROVED_SHA), when there is
+# no review, and for forks (no secrets); otherwise it passes only if every agent in AGENTS
+# left findings with verdict "approved", and then prints approved=true for $GITHUB_OUTPUT.
 set -eo pipefail
 if [ "$EVENT" = merge_group ]; then
   echo "merge queue: reviewed on the pull request"
+  exit 0
+fi
+if [ -n "$APPROVED_SHA" ]; then
+  echo "approved on $APPROVED_SHA, which has the same diff, reviewed the same way"
   exit 0
 fi
 if [ "$REVIEW" != true ]; then
@@ -25,4 +30,5 @@ for agent in $(jq -r '.[]' <<< "$AGENTS"); do
   echo "$agent: ${verdict:-no findings}"
   [ "$verdict" = approved ] || failed=1
 done
+[ "$failed" = 1 ] || echo "approved=true" >> "$GITHUB_OUTPUT"
 exit "$failed"

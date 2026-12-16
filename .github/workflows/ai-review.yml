@@ -17,6 +17,9 @@ name: AI Review
 # - `post` publishes each agent's verdict as a `review / <agent>` status, a
 #   sticky summary comment and line comments, and files follow-up issues.
 # - `review` fails unless every agent approved.
+# - A push whose diff every agent already approved, with the same configuration, isn't
+#   reviewed again: `prepare` finds the approval in the Actions cache, `carry` posts the
+#   statuses on the new head, and `review` passes. `review` stores each approval.
 #
 # The scripts, the prompt and the findings schema are in .github/ai-review/. Each job
 # checks them out from job.workflow_sha, the commit of this workflow the caller runs,
@@ -99,6 +102,13 @@ on:
         description: Newline-separated globs of Renovate branch slugs that still get reviewed.
         type: string
         default: ''
+      review-unchanged:
+        description: >-
+          Review every push. Without it, a push whose diff every agent already
+          approved, reviewed the same way (typically merging the base branch into
+          the head), isn't reviewed again. See docs/ai-review.md.
+        type: boolean
+        default: false
       review-forks:
         description: >-
           Review pull requests from forks when the caller runs on
@@ -159,9 +169,12 @@ jobs:
   prepare:
     runs-on: ${{ inputs.runs-on }}
     outputs:
-      review: ${{ steps.review.outputs.review }}
+      # no review where an approval of the same diff is in the cache (approved-sha)
+      review: ${{ steps.unchanged.outputs.sha == '' && steps.review.outputs.review || 'false' }}
       strict: ${{ steps.review.outputs.strict }}
       bedrock: ${{ steps.bedrock.outputs.bedrock }}
+      key: ${{ steps.fingerprint.outputs.key }}
+      approved-sha: ${{ steps.unchanged.outputs.sha }}
     steps:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -195,6 +208,55 @@ jobs:
         env:
           BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK != '' }}
         run: echo "bedrock=$BEDROCK" >> "$GITHUB_OUTPUT"
+
+      # Was the same diff, reviewed the same way, approved before? Not for a re-run, which
+      # asks for a new review. In a strict review this is a fork's commit on
+      # pull_request_target, which actions/checkout refuses unless told otherwise: this job
+      # only diffs it, puts no secret in an environment, and leaves no token in the checkout.
+      - if: steps.review.outputs.review == 'true' && !inputs.review-unchanged && github.run_attempt == 1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ steps.review.outputs.strict == 'true' }}
+
+      # without a key the push is reviewed as usual
+      - id: fingerprint
+        if: steps.review.outputs.review == 'true' && !inputs.review-unchanged && github.run_attempt == 1
+        continue-on-error: true
+        working-directory: head
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          STRICT: ${{ steps.review.outputs.strict }}
+          INPUTS: ${{ toJSON(inputs) }}
+          CLAUDE_MODEL: ${{ vars.AI_REVIEW_CLAUDE_MODEL }}
+          CODEX_MODEL: ${{ vars.AI_REVIEW_CODEX_MODEL }}
+          BASELINE_CLAUDE_MODEL: ${{ vars.AI_REVIEW_BASELINE_CLAUDE_MODEL }}
+          BASELINE_CODEX_MODEL: ${{ vars.AI_REVIEW_BASELINE_CODEX_MODEL }}
+        run: bash "$AI_REVIEW/fingerprint.sh" | tee -a "$GITHUB_OUTPUT"
+
+      - id: approved
+        if: steps.fingerprint.outputs.key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ai-review-approved
+          key: ${{ steps.fingerprint.outputs.key }}
+
+      - id: unchanged
+        if: steps.approved.outputs.cache-hit == 'true'
+        run: |
+          sha=$(head -1 .ai-review-approved)
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "approved on $sha, which has the same diff, reviewed the same way: no new review"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Review::the cached approval names no commit, so this push is reviewed"
+          fi
 
   context:
     needs: prepare
@@ -579,6 +641,42 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: node "$AI_REVIEW/post.mjs"
 
+  carry:
+    needs: prepare
+    if: needs.prepare.outputs.approved-sha != ''
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      # the scripts from the commit this workflow runs from: not the caller's, not the pull request's
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ai-review
+          sparse-checkout: .github/ai-review
+          persist-credentials: false
+      - run: |
+          mv .ai-review/.github/ai-review "$RUNNER_TEMP/ai-review"
+          rm -rf .ai-review
+          echo "AI_REVIEW=$RUNNER_TEMP/ai-review" >> "$GITHUB_ENV"
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          AGENTS: ${{ inputs.agents }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          APPROVED_SHA: ${{ needs.prepare.outputs.approved-sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node "$AI_REVIEW/carry.mjs"
+
   review:
     needs: [prepare, reviewer]
     if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event_name == 'merge_group') && !cancelled()
@@ -605,10 +703,23 @@ jobs:
           path: findings
           merge-multiple: true
 
-      - env:
+      - id: verdict
+        env:
           EVENT: ${{ github.event_name }}
           REVIEW: ${{ needs.prepare.outputs.review }}
+          APPROVED_SHA: ${{ needs.prepare.outputs.approved-sha }}
           BEDROCK: ${{ needs.prepare.outputs.bedrock }}
           FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           AGENTS: ${{ inputs.agents }}
         run: bash "$AI_REVIEW/verdict.sh"
+
+      # every agent approved: a later push with the same diff isn't reviewed again
+      - if: steps.verdict.outputs.approved == 'true' && needs.prepare.outputs.key != ''
+        env:
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: echo "$SHA" > .ai-review-approved
+      - if: steps.verdict.outputs.approved == 'true' && needs.prepare.outputs.key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ai-review-approved
+          key: ${{ needs.prepare.outputs.key }}

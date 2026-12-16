@@ -47,12 +47,13 @@ The calling repository needs an `AWS_BEARER_TOKEN_BEDROCK` secret: a Bedrock API
 - **Opt-in per repository.** Nothing runs unless a repository adds a caller workflow like the one above. Repositories that don't call it see no change.
 - **Only `pull_request`, unless you opt in to forks.** The agents run for the `pull_request` event, never for `push` or anything else (the `prepare` job checks `github.event_name`). They run for `pull_request_target` only with `review-forks: true`, only for a pull request from a fork, and only as a [strict review](#pull-requests-from-forks). If the caller also runs on `merge_group`, the `review` check passes there without a new review, because the pull request was already reviewed.
 - **Renovate is skipped by default.** Pull requests opened by Renovate aren't reviewed unless their branch matches a `review-renovate` glob.
+- **An approved diff isn't reviewed again.** A push that leaves the pull request's diff as every agent approved it, such as merging the base branch into the head, passes without a new review. See [Unchanged pull requests](#unchanged-pull-requests).
 
 ### Security
 
 - **Forks get no secrets on `pull_request`, so they aren't reviewed there.** GitHub doesn't pass secrets to `pull_request` runs from forks, so the reviewer jobs are skipped and the `review` check warns instead of failing. A maintainer can push the change to a branch in the repository to have it reviewed, or the repository can opt in to [strict reviews of forks](#pull-requests-from-forks).
 - **Read-only jobs.** `context` and `reviewer` get `contents`, `issues` and `pull-requests` read only, `tests` gets `contents: read` only, and `prepare` and `review` inherit the workflow's `contents: read`. Every checkout uses `persist-credentials: false`, so no token is left in `.git/config` for the code under review to find.
-- **Only `post` writes.** It's the one job with `issues`, `pull-requests` and `statuses` write. It runs no code from the pull request: it downloads the agents' JSON findings and turns them into comments, commit statuses and issues. Issues go only to repositories of the same owner.
+- **Only `post` and `carry` write.** They are the jobs with `issues`, `pull-requests` and `statuses` write, and they run no code from the pull request. `post` downloads the agents' JSON findings and turns them into comments, commit statuses and issues; issues go only to repositories of the same owner. `carry` posts the statuses of an earlier approval on a head with the same diff.
 - **Two secrets, passed by name.** The workflow declares only `AWS_BEARER_TOKEN_BEDROCK` and the optional `ISSUES_TOKEN`, and a reusable workflow only gets the secrets its caller passes. Pass them explicitly, as in the example, not with `secrets: inherit`, so the caller's file shows exactly what goes in; no other repository secret reaches these jobs. `ISSUES_TOKEN` is used only in `post`, never by the reviewers.
 - **Security findings stay out of the issue tracker.** An issue the agents mark `security: true` (or without a boolean `security`) is never filed; the prompt tells them to put security findings in the review summary or a line comment instead.
 
@@ -72,6 +73,7 @@ The calling repository needs an `AWS_BEARER_TOKEN_BEDROCK` secret: a Bedrock API
   - `review-renovate`: Renovate pull requests are skipped by default; list only the groups worth reviewing.
   - `concurrency` with `cancel-in-progress: true` in the caller, as in the example, cancels the review of a push that a newer push superseded.
   - `review-timeout-minutes` (default `60`) caps how long each reviewer runs.
+  - A push whose diff was already approved costs no agent run (see [Unchanged pull requests](#unchanged-pull-requests)). `review-unchanged: true` turns that off.
 
 ## Inputs
 
@@ -88,6 +90,7 @@ The calling repository needs an `AWS_BEARER_TOKEN_BEDROCK` secret: a Bedrock API
 | `staging-url`, `base-url` | – | Where the head and the base are deployed, e.g. `https://${{ github.head_ref }}--<repo>--adobe.aem.page` |
 | `review-prompt` | – | Repository-specific instructions appended to the prompt |
 | `review-renovate` | – | Globs of Renovate branch slugs that still get reviewed; other Renovate pull requests are skipped |
+| `review-unchanged` | `false` | Review every push, also one whose diff every agent already approved; see [Unchanged pull requests](#unchanged-pull-requests) |
 | `review-forks` | `false` | Review pull requests from forks, strictly, when the caller runs on `pull_request_target`; see [Pull requests from forks](#pull-requests-from-forks) |
 | `baseline` | `false` | Gives each reviewer a small model without tools to ask; see [Baseline model](#baseline-model) |
 | `baseline-claude-model` | `global.anthropic.claude-haiku-5-5` | The baseline of the Claude reviewer. Also settable with the `AI_REVIEW_BASELINE_CLAUDE_MODEL` variable |
@@ -100,6 +103,19 @@ The calling repository needs an `AWS_BEARER_TOKEN_BEDROCK` secret: a Bedrock API
 | `runs-on` | `ubuntu-latest` | Runner for every job |
 | `node-version` | `26` | |
 | `review-timeout-minutes` | `60` | |
+
+## Unchanged pull requests
+
+Bringing a pull request up to date ("Update branch", or merging the base branch into it) is a new push, but usually not a new change. Once every agent has approved a diff, a later push with the same diff, reviewed the same way, isn't reviewed again:
+
+- **The key.** `prepare` hashes the diff from the merge base to the head, without its `index` lines, and the configuration: the commit of this workflow, the caller's inputs, the `AI_REVIEW_*` model variables and whether the review is strict. It looks the key up in the repository's Actions cache.
+- **What's stored.** When every agent approved, `review` stores the key with the commit they approved. A denied, failed or cancelled review stores nothing, so the next push is reviewed.
+- **On a match**, there is no `context`, `tests`, `reviewer` or `post`. `carry` posts each agent's `review / <agent>` status on the new head, linked to the run that approved the diff, and adds the new head to the agent's summary comment. `review` passes.
+- **What makes a new review:** a change to the pull request's lines, or one by the base branch next to them, since the diff's context lines change too. Also a new release of this workflow (for callers on `@v1`), different inputs or model variables, and re-running the workflow, which always reviews.
+
+What's no longer reviewed is a change on the base branch that keeps the pull request's diff as it was, but breaks it anyway, say by renaming a function the pull request calls. The repository's own CI still runs on every push, but the reviewers don't get to compare the new base. Callers that want every push reviewed set `review-unchanged: true`.
+
+The Actions cache keeps an entry for 7 days after it was last used, and caches of a `pull_request` run are visible only to runs of the same pull request. An entry is not proof of an approval: a workflow in a same-repository pull request could write one. Such a workflow could just as well change the caller workflow, which on `pull_request` runs as the pull request has it, so this gives the pull request's author nothing new.
 
 ## Pull requests from forks
 
@@ -218,6 +234,7 @@ The workflow, `.github/workflows/ai-review.yml`, holds the jobs, their permissio
 | File | Job | What it does |
 | --- | --- | --- |
 | `should-review.mjs` | `prepare` | Whether this event gets a review (`pull_request` only; Renovate only with `review-renovate`) |
+| `fingerprint.sh` | `prepare` | The cache key of an approval of this diff, reviewed this way |
 | `context-event.mjs`, `context-api.mjs` | `context` | The pull request, its comments and reviews, and the repository's issues and pull requests |
 | `tests.sh` | `tests` | `setup` and `test` in the head and the base, with logs, exit codes and report files |
 | `display.sh`, `browsers.sh` | `tests`, `reviewer` | Chrome for Testing and Xvfb; in `reviewer` also one CDP browser per tree, `playwright-cli` and `curlwright` |
@@ -225,6 +242,7 @@ The workflow, `.github/workflows/ai-review.yml`, holds the jobs, their permissio
 | `prompt.md`, `prompt.mjs` | `reviewer` | The prompt, and what fills in its placeholders |
 | `findings-schema.json` | `reviewer` | The JSON schema both agents answer with |
 | `post.mjs` | `post` | Statuses, comments and issues from the findings |
-| `verdict.sh` | `review` | The `review` check |
+| `carry.mjs` | `carry` | The statuses of an earlier approval of the same diff, on the new head |
+| `verdict.sh` | `review` | The `review` check; says when every agent approved, so `review` stores the key |
 
 Each job checks that directory out from `job.workflow_sha`, the commit of `ai-review.yml` the caller runs (the tag, branch or SHA after `@`), and exports it as `AI_REVIEW`. So the scripts always come from the same commit as the workflow, never from the caller or the pull request under review, and no release has to rewrite any ref.
