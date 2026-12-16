@@ -179,6 +179,8 @@ jobs:
 
 Don't turn this on without the approval step.
 
+**Check that `pull_request_target` runs start.** An organization's policy can stop them from starting at all: since early December 2026 every `pull_request_target` run in `adobe/da-nx`, `adobe/react-spectrum` and `adobe/da-admin` has failed to start with `startup_failure` ("This run likely failed because of a workflow file issue"), whatever the workflow. After adding the caller, open a pull request from a fork and check that the run starts. If it doesn't, ask the organization's admins; until then, forks get no review there.
+
 ## Baseline model
 
 Some repositories hold instructions written for agents: skills, prompts, an `AGENTS.md`. A line in them is worth its place only if an agent would get the thing wrong without it. With `baseline: true`, each reviewer can find that out by asking a model that hasn't read the instructions:
